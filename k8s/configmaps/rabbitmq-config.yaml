@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-config
+  namespace: policyflow
+data:
+  RABBITMQ_HOST: "rabbitmq.policyflow.svc.cluster.local"
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_VHOST: "policyflow"
+  RABBITMQ_MANAGEMENT_PORT: "15672"

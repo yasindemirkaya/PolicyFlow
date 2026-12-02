@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-config
+  namespace: policyflow
+data:
+  KAFKA_BROKERS: "kafka.policyflow.svc.cluster.local:9092"
+  KAFKA_TOPIC_POLICY_ISSUED: "policy.issued"
+  KAFKA_CONSUMER_GROUP: "analytics-service-group"

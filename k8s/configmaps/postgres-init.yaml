@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: policyflow
+data:
+  init.sql: |
+    -- Create schemas for each service
+    CREATE SCHEMA IF NOT EXISTS customer_service;
+    CREATE SCHEMA IF NOT EXISTS product_service;
+    CREATE SCHEMA IF NOT EXISTS policy_service;
+    CREATE SCHEMA IF NOT EXISTS analytics;
+
+    -- Grant privileges
+    GRANT ALL PRIVILEGES ON SCHEMA customer_service TO policyflow_user;
+    GRANT ALL PRIVILEGES ON SCHEMA product_service TO policyflow_user;
+    GRANT ALL PRIVILEGES ON SCHEMA policy_service TO policyflow_user;
+    GRANT ALL PRIVILEGES ON SCHEMA analytics TO policyflow_user;
