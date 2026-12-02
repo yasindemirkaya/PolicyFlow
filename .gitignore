@@ -31,3 +31,12 @@ rabbitmq-data/
 
 # Integration Service gizli environment dosyasını Git dışında tutar.
 /services/integration-service/.env
+
+# Kubernetes Secrets (DO NOT COMMIT!)
+k8s/secrets/db-credentials.yaml
+k8s/secrets/rabbitmq-credentials.yaml
+
+# Environment files
+.env
+.env.local
+.env.*.local
