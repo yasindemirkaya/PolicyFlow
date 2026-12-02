@@ -158,9 +158,12 @@ services:
     volumes:
       - ./api-gateway:/app
       - api_gateway_node_modules:/app/node_modules
+      # OpenAPI dokümanını /docs (Swagger UI) için salt okunur bağlar.
+      - ./docs:/openapi:ro
     environment:
       NODE_ENV: development
       PORT: "3000"
+      OPENAPI_SPEC_PATH: /openapi/openapi.yaml
     # Container başladığında API Gateway uygulamasını çalıştırır.
     command: npm run dev
     init: true

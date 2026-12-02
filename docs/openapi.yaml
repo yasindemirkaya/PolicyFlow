@@ -1,0 +1,1069 @@
+openapi: 3.0.3
+
+info:
+  title: PolicyFlow API
+  version: 1.0.0
+  description: |
+    HTTP API of the PolicyFlow microservices (insurance quote → payment → policy issuance).
+
+    **All endpoints are reached through the API Gateway** (`http://localhost:3006`), which proxies
+    by path prefix to the owning service. Every operation also lists the service's own host port as
+    an alternative server, for calling a service directly during development.
+
+    | Service | Gateway prefix | Direct host port |
+    |---|---|---|
+    | customer-service | `/api/customers` | 3002 |
+    | product-service | `/api/products` | 3003 |
+    | proposal-service | `/api/proposals` | 3004 |
+    | policy-service | `/api/policies` | 3005 |
+    | analytics-service | `/api/analytics` | 3007 |
+    | integration-service | — (no HTTP API; consumes RabbitMQ) | not exposed |
+
+    **Response envelope.** Success responses are `{ "success": true, "data": ... }`. Errors are
+    `{ "success": false, "error": { "code", "message" } }`, **except analytics-service**, which returns
+    `{ "success": false, "message" }`.
+
+    **Asynchronous flow.** `POST /api/policies/issue` stores the policy and two outbox events in one
+    transaction. Background workers publish the `policy.issued` event (schema `PolicyIssuedEvent`) to
+    RabbitMQ (exchange `policyflow.events` → integration-service SMS / e-mail / CRM consumers) and to
+    Kafka (topic `policy.issued` → analytics-service). The analytics endpoints therefore show a policy
+    a few seconds after it is issued.
+
+    **CORS.** The gateway only allows the origin `http://localhost:3001` (the frontend).
+    There is no authentication.
+
+    **Swagger UI** is served by the gateway at `http://localhost:3006/docs`. "Try it out" works with the
+    API Gateway server (same origin). The direct service servers have no CORS headers, so a browser
+    blocks those calls; use them from curl or Postman instead.
+
+servers:
+  - url: http://localhost:3006
+    description: API Gateway
+
+# No authentication on any endpoint.
+security: []
+
+tags:
+  - name: Gateway
+    description: API Gateway (api-gateway)
+  - name: Customers
+    description: customer-service. Customer records (find-or-create by national ID / e-mail).
+  - name: Products
+    description: product-service. Active insurance products catalog.
+  - name: Proposals
+    description: proposal-service (stateless). Builds offers by combining customer and product data.
+  - name: Policies
+    description: policy-service. Policy issuance with a simulated payment, plus lookups.
+  - name: Analytics
+    description: analytics-service. Issued-policy analytics fed by Kafka `policy.issued` events.
+
+paths:
+  /health:
+    get:
+      tags: [Gateway]
+      summary: Gateway health check
+      description: |
+        Only the gateway's own health check. The services' `/health` endpoints are not proxied;
+        call them on each service's direct port (they return the `HealthResponse` shape).
+      operationId: getGatewayHealth
+      responses:
+        "200":
+          description: Gateway is running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  service: { type: string, example: api-gateway }
+                  message: { type: string, example: API Gateway is running }
+
+  # ---------------------------------------------------------------- Customers
+  /api/customers:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3002
+        description: customer-service (direct)
+    post:
+      tags: [Customers]
+      summary: Find or create a customer
+      description: |
+        Input is trimmed and the e-mail is lower-cased. If a customer with the same national ID **or**
+        e-mail exists, it is returned with `200`. Otherwise a new customer is created (`201`). If the
+        national ID and the e-mail belong to two different customers, `409` is returned.
+      operationId: createCustomer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustomerInput" }
+      responses:
+        "200":
+          description: Existing customer found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerWriteResponse" }
+              example:
+                success: true
+                message: Existing customer found
+                data:
+                  id: 5d250ab3-1927-4a28-8737-1bfa4109e744
+                  firstName: Ayşe
+                  lastName: Yılmaz
+                  email: ayse.yilmaz@example.com
+                  phone: "05551234567"
+                  nationalId: "12345678901"
+                  birthDate: "1990-04-15"
+                  createdAt: "2026-11-20T08:30:00.000Z"
+        "201":
+          description: Customer created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerWriteResponse" }
+        "400":
+          description: |
+            `VALIDATION_ERROR`: missing applicant fields, national ID not 11 digits, invalid e-mail or
+            birth date (must be `YYYY-MM-DD`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                success: false
+                error: { code: VALIDATION_ERROR, message: National ID must contain 11 digits }
+        "409":
+          description: "`CUSTOMER_INFORMATION_CONFLICT`: national ID and e-mail belong to different customers."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    get:
+      tags: [Customers]
+      summary: Get a customer by e-mail
+      operationId: getCustomerByEmail
+      parameters:
+        - name: email
+          in: query
+          required: true
+          schema: { type: string, format: email }
+          description: Matched exactly as stored (stored e-mails are lower-case).
+      responses:
+        "200":
+          description: Customer found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerResponse" }
+        "400":
+          description: "`VALIDATION_ERROR`: the `email` query parameter is missing."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404": { $ref: "#/components/responses/CustomerNotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/customers/{id}:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3002
+        description: customer-service (direct)
+    get:
+      tags: [Customers]
+      summary: Get a customer by ID
+      description: The ID is not validated before querying. A malformed UUID results in a 500 error.
+      operationId: getCustomerById
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Customer found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerResponse" }
+        "404": { $ref: "#/components/responses/CustomerNotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  # ---------------------------------------------------------------- Products
+  /api/products:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3003
+        description: product-service (direct)
+    get:
+      tags: [Products]
+      summary: List active products by type and subtype
+      operationId: getProductsByTypeAndSubType
+      parameters:
+        - name: productType
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/ProductType" }
+        - name: productSubType
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/ProductSubType" }
+      responses:
+        "200":
+          description: Active products (may be empty)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Product" }
+        "400":
+          description: |
+            `VALIDATION_ERROR` (a parameter is missing), `INVALID_PRODUCT_TYPE` or `INVALID_PRODUCT_SUB_TYPE`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/products/{id}:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3003
+        description: product-service (direct)
+    get:
+      tags: [Products]
+      summary: Get an active product by ID
+      operationId: getProductById
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Product found
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  data: { $ref: "#/components/schemas/Product" }
+        "400":
+          description: "`VALIDATION_ERROR`: the ID is not a valid UUID."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: "`PRODUCT_NOT_FOUND`: no such product, or it is inactive."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  # ---------------------------------------------------------------- Proposals
+  /api/proposals/vehicle:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3004
+        description: proposal-service (direct)
+    post:
+      tags: [Proposals]
+      summary: Create a vehicle proposal (traffic / comprehensive)
+      description: |
+        Validates the vehicle, checks that the customer exists (customer-service) and returns the active
+        `VEHICLE` products for the requested subtype (product-service). Nothing is stored.
+      operationId: createVehicleProposal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VehicleProposalRequest" }
+            examples:
+              usedVehicle:
+                summary: Registered vehicle (traffic insurance)
+                value:
+                  customerId: 5d250ab3-1927-4a28-8737-1bfa4109e744
+                  productSubType: TRAFFIC
+                  vehicleInformation:
+                    isNewVehicle: false
+                    plate: 34ABC123
+                    registrationSerial: AB
+                    registrationNumber: "123456"
+                    brand: Toyota
+                    model: Corolla
+              newVehicle:
+                summary: New, unregistered vehicle (comprehensive)
+                value:
+                  customerId: 5d250ab3-1927-4a28-8737-1bfa4109e744
+                  productSubType: INSURANCE
+                  vehicleInformation:
+                    isNewVehicle: true
+                    brand: Renault
+                    model: Clio
+      responses:
+        "200": { $ref: "#/components/responses/ProposalResult" }
+        "400":
+          description: |
+            `INVALID_PRODUCT_SUB_TYPE` (not `TRAFFIC` / `INSURANCE`) or `VALIDATION_ERROR` (missing brand or model,
+            missing `isNewVehicle`, invalid plate / registration for a used vehicle, missing `customerId`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404": { $ref: "#/components/responses/CustomerNotFound" }
+        "502": { $ref: "#/components/responses/DependencyRequestFailed" }
+        "503": { $ref: "#/components/responses/DependencyUnavailable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/proposals/home:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3004
+        description: proposal-service (direct)
+    post:
+      tags: [Proposals]
+      summary: Create a home proposal (DASK / home and goods)
+      description: |
+        Finds or creates the applicant as a customer (customer-service `POST /api/customers`) and returns the
+        active `HOME` products for the subtype. Not used by the frontend yet.
+      operationId: createHomeProposal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HomeProposalRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/ProposalResult" }
+        "400":
+          description: |
+            `INVALID_PRODUCT_SUB_TYPE` or `VALIDATION_ERROR` (invalid home information). Applicant errors from
+            customer-service (`VALIDATION_ERROR`) are passed through.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "409":
+          description: "`CUSTOMER_INFORMATION_CONFLICT` passed through from customer-service."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "502": { $ref: "#/components/responses/DependencyRequestFailed" }
+        "503": { $ref: "#/components/responses/DependencyUnavailable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/proposals/health:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3004
+        description: proposal-service (direct)
+    post:
+      tags: [Proposals]
+      summary: Create a health proposal (complementary health / travel)
+      description: |
+        Finds or creates the applicant as a customer and returns the active `HEALTH` products for the subtype.
+        `travel` is required when `productSubType` is `TRAVEL`. Not used by the frontend yet.
+      operationId: createHealthProposal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HealthProposalRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/ProposalResult" }
+        "400":
+          description: |
+            `INVALID_PRODUCT_SUB_TYPE` or `VALIDATION_ERROR` (missing travel information for `TRAVEL`). Applicant
+            errors from customer-service are passed through.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "409":
+          description: "`CUSTOMER_INFORMATION_CONFLICT` passed through from customer-service."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "502": { $ref: "#/components/responses/DependencyRequestFailed" }
+        "503": { $ref: "#/components/responses/DependencyUnavailable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  # ---------------------------------------------------------------- Policies
+  /api/policies/issue:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3005
+        description: policy-service (direct)
+    post:
+      tags: [Policies]
+      summary: Issue a policy
+      description: |
+        Validates the simulated payment, checks the customer and the active product over HTTP, then saves the
+        policy (`ACTIVE`, one year from today in Europe/Istanbul) together with two `policy.issued` outbox
+        events (RabbitMQ and Kafka) in one transaction. The premium is the product's `basePrice`.
+
+        The endpoint is **not idempotent**: each call issues a new policy.
+      operationId: issuePolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IssuePolicyRequest" }
+            example:
+              customerId: 5d250ab3-1927-4a28-8737-1bfa4109e744
+              productId: 0b1e6f3c-2f7a-4d0e-9b8a-6c1d2e3f4a5b
+              payment:
+                cardHolderName: AYSE YILMAZ
+                cardBrand: VISA
+                last4: "4242"
+                mockTransactionId: MOCK-1764311000000
+                threeDSecureStatus: SUCCESS
+      responses:
+        "201":
+          description: Policy issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  data: { $ref: "#/components/schemas/Policy" }
+        "400":
+          description: |
+            `VALIDATION_ERROR` (invalid payment information, or `customerId` / `productId` is not a UUID) or
+            `INVALID_PRODUCT_TYPE`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "402":
+          description: "`PAYMENT_FAILED`: `payment.threeDSecureStatus` is `FAILED`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                success: false
+                error: { code: PAYMENT_FAILED, message: Payment simulation failed }
+        "404":
+          description: "`CUSTOMER_NOT_FOUND` or `PRODUCT_NOT_FOUND`, passed through from the owning service."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "502": { $ref: "#/components/responses/DependencyRequestFailed" }
+        "503": { $ref: "#/components/responses/DependencyUnavailable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/policies/customer/{customerId}:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3005
+        description: policy-service (direct)
+    get:
+      tags: [Policies]
+      summary: List a customer's policies
+      description: Newest first. Returns an empty list for an unknown customer. A malformed UUID results in a 500 error.
+      operationId: getPoliciesByCustomerId
+      parameters:
+        - name: customerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Policies of the customer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Policy" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/policies/{id}:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3005
+        description: policy-service (direct)
+    get:
+      tags: [Policies]
+      summary: Get a policy by ID
+      description: A malformed UUID results in a 500 error.
+      operationId: getPolicyById
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Policy found
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  data: { $ref: "#/components/schemas/Policy" }
+        "404":
+          description: "`POLICY_NOT_FOUND`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  # ---------------------------------------------------------------- Analytics
+  /api/analytics/health:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3007
+        description: analytics-service (direct)
+    get:
+      tags: [Analytics]
+      summary: Analytics service health (reachable through the gateway)
+      operationId: getAnalyticsHealth
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  service: { type: string, example: analytics-service }
+                  status: { type: string, example: healthy }
+
+  /api/analytics/issue:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3007
+        description: analytics-service (direct)
+    get:
+      tags: [Analytics]
+      summary: List issued policies (paginated)
+      description: |
+        Records written by the Kafka consumer, newest first, filtered by the time the event was recorded
+        (`createdAt` within the last 24 hours / 7 days / 30 days).
+      operationId: getIssueAnalytics
+      parameters:
+        - $ref: "#/components/parameters/Period"
+        - $ref: "#/components/parameters/AnalyticsProductType"
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: Page of records
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, meta]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/IssueAnalyticsRecord" }
+                  meta: { $ref: "#/components/schemas/IssueAnalyticsMeta" }
+        "400":
+          description: Invalid `period`, `productType`, `limit` or `offset`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalyticsErrorResponse" }
+              example:
+                success: false
+                message: Period is required and must be 1d, 7d or 30d.
+        "500": { $ref: "#/components/responses/AnalyticsInternalError" }
+
+  /api/analytics/issue/summary:
+    servers:
+      - url: http://localhost:3006
+        description: API Gateway
+      - url: http://localhost:3007
+        description: analytics-service (direct)
+    get:
+      tags: [Analytics]
+      summary: Summary of issued policies
+      description: Totals plus breakdowns by insurance company and by product, each sorted by total premium (descending).
+      operationId: getIssueAnalyticsSummary
+      parameters:
+        - $ref: "#/components/parameters/Period"
+        - $ref: "#/components/parameters/AnalyticsProductType"
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  data: { $ref: "#/components/schemas/IssueAnalyticsSummary" }
+        "400":
+          description: Invalid `period` or `productType`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalyticsErrorResponse" }
+        "500": { $ref: "#/components/responses/AnalyticsInternalError" }
+
+components:
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Period:
+      name: period
+      in: query
+      required: true
+      description: Time window (last 24 hours, 7 days or 30 days).
+      schema:
+        type: string
+        enum: ["1d", "7d", "30d"]
+    AnalyticsProductType:
+      name: productType
+      in: query
+      required: false
+      description: Policy type filter. Omit for all types.
+      schema: { $ref: "#/components/schemas/ProductType" }
+
+  responses:
+    CustomerNotFound:
+      description: "`CUSTOMER_NOT_FOUND`"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            success: false
+            error: { code: CUSTOMER_NOT_FOUND, message: Customer not found }
+    ProposalResult:
+      description: Customer ID and the matching active products
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, data]
+            properties:
+              success: { type: boolean, enum: [true] }
+              data: { $ref: "#/components/schemas/ProposalResult" }
+    DependencyUnavailable:
+      description: "`DEPENDENCY_SERVICE_UNAVAILABLE`: customer-service or product-service could not be reached."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            success: false
+            error: { code: DEPENDENCY_SERVICE_UNAVAILABLE, message: Customer service is unavailable }
+    DependencyRequestFailed:
+      description: "`DEPENDENCY_REQUEST_FAILED`: a dependency answered 2xx without a valid success body."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InternalError:
+      description: "`INTERNAL_SERVER_ERROR`. customer-service has no JSON error handler, so its 500s use Express's default HTML body."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            success: false
+            error: { code: INTERNAL_SERVER_ERROR, message: An unexpected error occurred }
+    AnalyticsInternalError:
+      description: Unexpected analytics-service error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/AnalyticsErrorResponse" }
+
+  schemas:
+    # ------------------------------------------------------------ envelopes
+    ErrorResponse:
+      type: object
+      required: [success, error]
+      properties:
+        success: { type: boolean, enum: [false] }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: VALIDATION_ERROR }
+            message: { type: string }
+    AnalyticsErrorResponse:
+      type: object
+      description: Error shape used only by analytics-service.
+      required: [success, message]
+      properties:
+        success: { type: boolean, enum: [false] }
+        message: { type: string }
+    HealthResponse:
+      type: object
+      description: "`GET /health` on each service's direct port (not proxied by the gateway)."
+      properties:
+        success: { type: boolean, example: true }
+        data:
+          type: object
+          properties:
+            service: { type: string, example: policy-service }
+            status: { type: string, example: healthy }
+            timestamp: { type: string, format: date-time }
+
+    # ------------------------------------------------------------ enums
+    ProductType:
+      type: string
+      enum: [VEHICLE, HOME, HEALTH]
+    ProductSubType:
+      type: string
+      description: |
+        VEHICLE → `TRAFFIC` (compulsory traffic), `INSURANCE` (comprehensive / kasko).
+        HOME → `DASK`, `HOME_AND_GOODS`. HEALTH → `COMPLEMENTARY_HEALTH`, `TRAVEL`.
+      enum: [TRAFFIC, INSURANCE, DASK, HOME_AND_GOODS, COMPLEMENTARY_HEALTH, TRAVEL]
+    PolicyStatus:
+      type: string
+      description: Issued policies are always `ACTIVE`. The other values are defined but not set by any endpoint.
+      enum: [PENDING, ACTIVE, CANCELLED, EXPIRED]
+    Amount:
+      type: string
+      description: Decimal amount with two fractional digits, serialized as a string.
+      pattern: '^\d+\.\d{2}$'
+      example: "17569.84"
+
+    # ------------------------------------------------------------ customers
+    CustomerInput:
+      type: object
+      description: Used by `POST /api/customers` and as `applicant` in home / health proposals.
+      required: [firstName, lastName, nationalId, birthDate, email]
+      properties:
+        firstName: { type: string, maxLength: 100, example: Ayşe }
+        lastName: { type: string, maxLength: 100, example: Yılmaz }
+        nationalId:
+          type: string
+          pattern: '^\d{11}$'
+          description: Turkish national ID (T.C. kimlik no), 11 digits.
+          example: "12345678901"
+        birthDate: { type: string, format: date, example: "1990-04-15" }
+        email: { type: string, format: email, maxLength: 255, example: ayse.yilmaz@example.com }
+        phone: { type: string, maxLength: 20, example: "05551234567" }
+    Customer:
+      type: object
+      required: [id, firstName, lastName, email, phone, nationalId, birthDate, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        firstName: { type: string }
+        lastName: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string, nullable: true }
+        nationalId: { type: string }
+        birthDate: { type: string, format: date }
+        createdAt: { type: string, format: date-time }
+    CustomerResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data: { $ref: "#/components/schemas/Customer" }
+    CustomerWriteResponse:
+      type: object
+      required: [success, data, message]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data: { $ref: "#/components/schemas/Customer" }
+        message:
+          type: string
+          enum: [Customer created successfully, Existing customer found]
+
+    # ------------------------------------------------------------ products
+    Product:
+      type: object
+      required: [id, productCode, insuranceCompanyName, productName, productType, productSubType, basePrice, currency, isActive, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        productCode: { type: string, maxLength: 50 }
+        insuranceCompanyName: { type: string, example: Anadolu Sigorta }
+        productName: { type: string, example: Genişletilmiş Kasko }
+        productType: { $ref: "#/components/schemas/ProductType" }
+        productSubType: { $ref: "#/components/schemas/ProductSubType" }
+        basePrice: { $ref: "#/components/schemas/Amount" }
+        currency: { type: string, minLength: 3, maxLength: 3, example: TRY }
+        description: { type: string, nullable: true }
+        isActive: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ProductOffer:
+      type: object
+      description: Product fields returned in proposal results.
+      required: [id, productCode, insuranceCompanyName, productName, productType, productSubType, basePrice, currency]
+      properties:
+        id: { type: string, format: uuid }
+        productCode: { type: string }
+        insuranceCompanyName: { type: string }
+        productName: { type: string }
+        productType: { $ref: "#/components/schemas/ProductType" }
+        productSubType: { $ref: "#/components/schemas/ProductSubType" }
+        basePrice: { $ref: "#/components/schemas/Amount" }
+        currency: { type: string, example: TRY }
+
+    # ------------------------------------------------------------ proposals
+    NewVehicleInformation:
+      type: object
+      required: [isNewVehicle, brand, model]
+      properties:
+        isNewVehicle: { type: boolean, enum: [true] }
+        brand: { type: string, example: Renault }
+        model: { type: string, example: Clio }
+    RegisteredVehicleInformation:
+      type: object
+      required: [isNewVehicle, plate, registrationSerial, registrationNumber, brand, model]
+      properties:
+        isNewVehicle: { type: boolean, enum: [false] }
+        plate: { type: string, example: 34ABC123 }
+        registrationSerial:
+          type: string
+          pattern: '^[A-Za-z]{2}$'
+          description: Registration (ruhsat) document serial, two letters.
+          example: AB
+        registrationNumber:
+          type: string
+          pattern: '^\d{6}$'
+          description: Registration (ruhsat) document number, six digits.
+          example: "123456"
+        brand: { type: string, example: Toyota }
+        model: { type: string, example: Corolla }
+    VehicleProposalRequest:
+      type: object
+      required: [customerId, productSubType, vehicleInformation]
+      properties:
+        customerId:
+          type: string
+          format: uuid
+          description: An existing customer (create one with `POST /api/customers` first).
+        productSubType:
+          type: string
+          enum: [TRAFFIC, INSURANCE]
+        vehicleInformation:
+          oneOf:
+            - $ref: "#/components/schemas/NewVehicleInformation"
+            - $ref: "#/components/schemas/RegisteredVehicleInformation"
+          description: Selected by `isNewVehicle`. Plate and registration fields are required only when it is `false`.
+    HomeProposalRequest:
+      type: object
+      required: [applicant, productSubType, home]
+      properties:
+        applicant: { $ref: "#/components/schemas/CustomerInput" }
+        productSubType:
+          type: string
+          enum: [DASK, HOME_AND_GOODS]
+        home:
+          type: object
+          required: [floor, squareMeters, constructionYear]
+          properties:
+            floor: { type: number, example: 3 }
+            squareMeters: { type: number, exclusiveMinimum: true, minimum: 0, example: 120 }
+            constructionYear: { type: number, example: 2015 }
+    HealthProposalRequest:
+      type: object
+      required: [applicant, productSubType]
+      properties:
+        applicant: { $ref: "#/components/schemas/CustomerInput" }
+        productSubType:
+          type: string
+          enum: [COMPLEMENTARY_HEALTH, TRAVEL]
+        travel:
+          type: object
+          description: Required when `productSubType` is `TRAVEL`.
+          required: [destinationCountry, departureDate, returnDate]
+          properties:
+            destinationCountry: { type: string, example: Germany }
+            departureDate: { type: string, format: date, example: "2027-01-10" }
+            returnDate: { type: string, format: date, example: "2027-01-20" }
+    ProposalResult:
+      type: object
+      required: [customerId, products]
+      properties:
+        customerId: { type: string, format: uuid }
+        products:
+          type: array
+          items: { $ref: "#/components/schemas/ProductOffer" }
+
+    # ------------------------------------------------------------ policies
+    PaymentInformation:
+      type: object
+      description: |
+        Simulated payment metadata. The full card number and CVV are never sent.
+      required: [cardHolderName, cardBrand, last4, mockTransactionId, threeDSecureStatus]
+      properties:
+        cardHolderName: { type: string, example: AYSE YILMAZ }
+        cardBrand:
+          type: string
+          enum: [VISA, MASTERCARD]
+        last4:
+          type: string
+          pattern: '^\d{4}$'
+          example: "4242"
+        mockTransactionId: { type: string, example: MOCK-1764311000000 }
+        threeDSecureStatus:
+          type: string
+          enum: [SUCCESS, FAILED]
+          description: "`FAILED` makes the request fail with 402."
+    IssuePolicyRequest:
+      type: object
+      required: [customerId, productId, payment]
+      properties:
+        customerId: { type: string, format: uuid }
+        productId: { type: string, format: uuid }
+        payment: { $ref: "#/components/schemas/PaymentInformation" }
+    Policy:
+      type: object
+      required: [id, policyNumber, policyType, premiumAmount, startDate, endDate, status, insuranceCompanyName, productName, customerId, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        policyNumber:
+          type: string
+          description: "`POL-<year>-<12 hex chars>`"
+          example: POL-2026-3F9A1C7B2E4D
+        policyType: { $ref: "#/components/schemas/ProductType" }
+        premiumAmount: { $ref: "#/components/schemas/Amount" }
+        startDate:
+          type: string
+          format: date
+          description: Issue date in Europe/Istanbul.
+        endDate:
+          type: string
+          format: date
+          description: One year after `startDate` (clamped to the month's last day).
+        status: { $ref: "#/components/schemas/PolicyStatus" }
+        insuranceCompanyName: { type: string }
+        productName: { type: string }
+        customerId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    # ------------------------------------------------------------ analytics
+    IssueAnalyticsRecord:
+      type: object
+      required: [id, eventId, policyId, policyNumber, customerId, policyType, premiumAmount, startDate, endDate, insuranceCompanyName, productName, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        eventId:
+          type: string
+          format: uuid
+          description: Outbox event ID from the Kafka `eventId` header (unique; duplicates are ignored).
+        policyId: { type: string, format: uuid }
+        policyNumber: { type: string }
+        customerId: { type: string, format: uuid }
+        policyType: { $ref: "#/components/schemas/ProductType" }
+        premiumAmount: { $ref: "#/components/schemas/Amount" }
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date }
+        insuranceCompanyName: { type: string }
+        productName: { type: string }
+        createdAt:
+          type: string
+          format: date-time
+          description: When analytics-service recorded the event. Period filters apply to this field.
+    IssueAnalyticsMeta:
+      type: object
+      required: [total, limit, offset, totalPages, currentPage, period, productType]
+      properties:
+        total: { type: integer, example: 50 }
+        limit: { type: integer, example: 20 }
+        offset: { type: integer, example: 0 }
+        totalPages: { type: integer, description: 0 when there are no records., example: 3 }
+        currentPage: { type: integer, example: 1 }
+        period:
+          type: string
+          enum: ["1d", "7d", "30d"]
+        productType:
+          type: string
+          enum: [VEHICLE, HOME, HEALTH]
+          nullable: true
+          description: "`null` when no product type filter was given."
+    BreakdownItemBase:
+      type: object
+      required: [totalPolicies, totalPremium]
+      properties:
+        totalPolicies: { type: integer }
+        totalPremium: { $ref: "#/components/schemas/Amount" }
+    IssueAnalyticsSummary:
+      type: object
+      required: [filters, totals, byInsuranceCompany, byProduct]
+      properties:
+        filters:
+          type: object
+          required: [period, productType]
+          properties:
+            period:
+              type: string
+              enum: ["1d", "7d", "30d"]
+            productType:
+              type: string
+              enum: [VEHICLE, HOME, HEALTH]
+              nullable: true
+              description: "`null` when no product type filter was given."
+        totals:
+          type: object
+          required: [totalPolicies, totalPremium, averagePremium]
+          properties:
+            totalPolicies: { type: integer, example: 88 }
+            totalPremium: { $ref: "#/components/schemas/Amount" }
+            averagePremium: { $ref: "#/components/schemas/Amount" }
+        byInsuranceCompany:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/BreakdownItemBase"
+              - type: object
+                required: [insuranceCompanyName]
+                properties:
+                  insuranceCompanyName: { type: string, example: Anadolu Sigorta }
+        byProduct:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/BreakdownItemBase"
+              - type: object
+                required: [productName]
+                properties:
+                  productName: { type: string, example: Tam Kasko }
+
+    # ------------------------------------------------------------ events (not HTTP)
+    PolicyIssuedEvent:
+      type: object
+      description: |
+        Message body of the `policy.issued` event. It is **not an HTTP payload**; it is documented here as a
+        contract reference.
+
+        - RabbitMQ: exchange `policyflow.events` (topic), routing key `policy.issued`, properties
+          `messageId` = outbox event ID, `type` = `policy.issued`. Consumed by integration-service
+          (`integration.sms|email|crm.queue`, 3 attempts with 5s / 10s retries, then `integration.*.dlq`).
+        - Kafka: topic `policy.issued`, key and `eventId` header = outbox event ID, header
+          `eventType` = `policy.issued`. Consumed by analytics-service (group `analytics-service-group`).
+
+        Built in policy-service `PolicyService.issuePolicy`. Parsed independently in integration-service
+        `types/policy-issued-event.ts` and analytics-service `issue-analytics.service.ts`.
+      required: [event, data]
+      properties:
+        event: { type: string, enum: [policy.issued] }
+        data:
+          type: object
+          required: [policyId, policyNumber, customerId, customerName, email, policyType, premiumAmount, startDate, endDate, insuranceCompanyName, productName]
+          properties:
+            policyId: { type: string, format: uuid }
+            policyNumber: { type: string }
+            customerId: { type: string, format: uuid }
+            customerName: { type: string, description: "`firstName lastName`" }
+            phoneNumber: { type: string, nullable: true }
+            email: { type: string, format: email }
+            policyType: { $ref: "#/components/schemas/ProductType" }
+            premiumAmount: { $ref: "#/components/schemas/Amount" }
+            startDate: { type: string, format: date }
+            endDate: { type: string, format: date }
+            insuranceCompanyName: { type: string }
+            productName: { type: string }

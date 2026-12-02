@@ -3,6 +3,8 @@ import express from "express";
 import cors from "cors";
 import { createProxyMiddleware } from "http-proxy-middleware";
 
+import docsRouter, { SPEC_PATH } from "./docs.js";
+
 const app = express();
 
 app.use(
@@ -33,6 +35,11 @@ app.get("/health", (_req, res) => {
     message: "API Gateway is running"
   });
 });
+
+// API documentation (Swagger UI + OpenAPI JSON)
+app.use("/docs", docsRouter);
+
+console.log(`[Gateway] API docs registered: /docs (spec: ${SPEC_PATH})`);
 
 // Service proxy configurations
 const services = [

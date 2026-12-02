@@ -1,4 +1,5 @@
 import {
+  BarChartIcon,
   BoxIcon,
   CalendarIcon,
   LayoutGridIcon,
@@ -21,6 +22,11 @@ export const navItems: NavItem[] = [
     icon: <BoxIcon className="size-6" />,
     key: "insuranceProducts",
     path: "/insurance-products",
+  },
+  {
+    icon: <BarChartIcon className="size-6" />,
+    key: "analytics",
+    subItems: [{ key: "issueAnalytics", path: "/analytics/issue-analytics" }],
   },
   {
     icon: <CalendarIcon className="size-6" />,

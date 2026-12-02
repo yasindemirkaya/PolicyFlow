@@ -123,7 +123,8 @@
       "email": "Email",
       "inbox": "Inbox",
       "inboxDetails": "Details",
-      "insuranceProducts": "Insurance Products"
+      "insuranceProducts": "Insurance Products",
+      "issueAnalytics": "Issue Analytics"
     },
     "widget": {
       "title": "#1 Tailwind CSS Dashboard",
@@ -1072,6 +1073,63 @@
       "backToProducts": "Back to Insurance Products",
       "referenceCode": "Error Reference",
       "demoNotice": "This is a PolicyFlow demo. The payment process is simulated and no real bank transaction is performed."
+    },
+    "issueAnalytics": {
+      "title": "Issue Analytics",
+      "cardTitle": "Policy Issuance",
+      "description": "Issued policies collected by the analytics service from policy.issued Kafka events. The filters apply to both the policy list and the summary.",
+      "tabs": {
+        "details": "Policies",
+        "summary": "Summary"
+      },
+      "summary": {
+        "totalPolicies": "Total Policies",
+        "totalPremium": "Total Premium",
+        "averagePremium": "Average Premium",
+        "byInsuranceCompany": "By Insurance Company",
+        "byProduct": "By Product",
+        "columns": {
+          "insuranceCompany": "Insurance Company",
+          "product": "Product",
+          "policies": "Policies",
+          "premium": "Premium",
+          "share": "Share of Premium"
+        }
+      },
+      "filters": {
+        "period": "Period",
+        "productType": "Product Type"
+      },
+      "periods": {
+        "1d": "1 Day",
+        "7d": "7 Days",
+        "30d": "1 Month"
+      },
+      "productTypes": {
+        "ALL": "All",
+        "VEHICLE": "Vehicle",
+        "HOME": "Home",
+        "HEALTH": "Health"
+      },
+      "columns": {
+        "policyNumber": "Policy Number",
+        "productType": "Product Type",
+        "product": "Product",
+        "insuranceCompany": "Insurance Company",
+        "premium": "Premium",
+        "coverage": "Coverage Period",
+        "issuedAt": "Issued At"
+      },
+      "pagination": {
+        "summary": "Showing {from}–{to} of {total} policies",
+        "page": "Page {current} of {total}",
+        "previous": "Previous",
+        "next": "Next"
+      },
+      "loading": "Loading issue analytics...",
+      "empty": "No policies were issued in this period.",
+      "retry": "Try Again",
+      "requestFailed": "Issue analytics could not be loaded. Please try again."
     }
   }
 }

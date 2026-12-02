@@ -1,6 +1,23 @@
 # AGENTS.md — PolicyFlow Frontend
 
-The customer-facing UI of PolicyFlow, an insurance quote → payment → policy-issuance platform. It is built on the **TailAdmin Pro** template: the admin shell, `components/ui` primitives and most demo pages come from the template, and the PolicyFlow-specific work is the **insurance purchase flow** under `insurance-products/`.
+The customer-facing UI of PolicyFlow, an insurance quote → payment → policy-issuance platform. This folder is almost entirely the stock **TailAdmin Pro** template source. The only custom-written page is the **insurance purchase flow** under `src/app/[locale]/(admin)/(main)/insurance-products/`.
+
+## Custom code vs template code
+
+PolicyFlow's own code is limited to:
+
+- `src/app/[locale]/(admin)/(main)/insurance-products/**`: every route of the purchase flow
+- `src/components/insurance/`: `CustomerInformationForm`, `VehicleInformationForm`, `ProductOfferCard`, used only by those routes
+- `src/app/[locale]/(admin)/(main)/analytics/issue-analytics/` + `src/components/analytics/issue-analytics/`: the Issue Analytics page. Shared period / product-type filters drive two tabs: *Policies* (paginated list from `/issue`) and *Summary* (KPI tiles plus company and product breakdowns from `/issue/summary`). Data loading goes through the widget's `use-analytics-request.ts` hook (abort on change, derived loading state, retry). It follows the conventions below and is the reference for new PolicyFlow pages.
+- `src/lib/api-client.ts`: the shared gateway client
+- `src/messages/en.json`: the `policyFlow.*` namespace and the `sidebar.items.insuranceProducts` / `issueAnalytics` labels
+- `src/layout/app-layout/sidebar/data.tsx`: the `insuranceProducts` entry and the `analytics` → `issueAnalytics` menu
+
+Everything else (dashboards, calendar, profile, forms, tables, charts, ui-elements, auth pages, `components/ui`, `components/main`, `components/others`, layouts, icons, theme) is unmodified template code:
+
+- Treat template code as a library. Reuse its primitives and copy its patterns, but don't refactor, "fix" or restyle template files unless the user asks. Template demo pages are not PolicyFlow features, so don't wire them to the backend or describe them as product functionality.
+- New PolicyFlow features go under `insurance-products/` (or a new route of their own) with components in `src/components/insurance/`, and their text goes under `policyFlow.*`.
+- When a convention below is unclear, the template code is the reference implementation. The custom insurance code is not (see "Known deviations").
 
 Next.js 16 (App Router) · React 19 · strict TypeScript · Tailwind CSS v4 · next-intl v4 · Base UI · react-hook-form + zod · TanStack Table · ApexCharts · FullCalendar · flatpickr
 
@@ -28,7 +45,11 @@ Next.js 16 (App Router) · React 19 · strict TypeScript · Tailwind CSS v4 · n
   | `POST /api/proposals/vehicle` | proposal | offers page: `{ customerId, productSubType, vehicleInformation }` → `data.products` |
   | `POST /api/policies/issue` | policy | payment return page: `{ customerId, productId, payment }` |
 
-  Also available: `GET /api/customers/:id`, `GET /api/products`, `GET /api/products/:id`, `POST /api/proposals/home|health`, `GET /api/policies/:id`, `GET /api/analytics`, `GET /api/analytics/summary` (`period=1d|7d|30d`, optional `productType`).
+  | `GET /api/analytics/issue?period=1d\|7d\|30d&productType=VEHICLE\|HOME\|HEALTH&limit=&offset=` | analytics | Issue Analytics page → `data` (records) + `meta` (`total`, `totalPages`, `currentPage`…) |
+
+  Also available: `GET /api/customers/:id`, `GET /api/products`, `GET /api/products/:id`, `POST /api/proposals/home|health`, `GET /api/policies/:id`, `GET /api/analytics/issue/summary` (same `period` / `productType`; `data.totals` plus `byInsuranceCompany` / `byProduct`, sorted by premium; used by the Summary tab).
+- `period` is required on the analytics endpoints; `productType` is optional (omit it for all types); `limit` must be 1–100 (default 20). **analytics-service reports errors as `{ success: false, message }`, not `error: { code, message }`.**
+- For new API calls use `apiGet` / `ApiError` from `@/lib/api-client`. It builds the URL from `NEXT_PUBLIC_API_URL`, returns the whole body (`data` + `meta`) and understands both error shapes.
 - Policy issuance responds with `402 PAYMENT_FAILED` when `payment.threeDSecureStatus` is `FAILED`, and with `503 DEPENDENCY_SERVICE_UNAVAILABLE` when a downstream service is down.
 
 ## Repo map
@@ -109,7 +130,7 @@ The insurance pages were written before these conventions were applied and **do 
 - `Link` / `useRouter` are imported from `next/link` / `next/navigation` instead of `@/i18n/navigation`. This works today only because there is a single locale and `localePrefix: "never"`.
 - Icons are inline `<svg>` instead of `@/icons` components.
 - Forms use raw `<input>` + `FormData` with HTML validation instead of react-hook-form + zod + `ui/field`.
-- `API_BASE_URL` and the response types (`PaymentInformation`, `{ success, data, error }`) are duplicated in every file. New API code should share one helper and its types instead of adding another copy.
+- `API_BASE_URL` (with a wrong `localhost:3000` fallback) and the response types (`PaymentInformation`, `{ success, data, error }`) are duplicated in every file instead of using `@/lib/api-client`.
 - Classes such as `bg-error-50` / `text-error-600` are used, but **no `error-*`, `success-*` or `warning-*` palette exists** in `@theme`, so those classes generate no CSS. Use Tailwind's default `red-*` / `green-*` / `amber-*`, or add the palette to `globals.css` first.
 - No `PageBreadcrumb` or `export const metadata` on the insurance pages (most are client components; put metadata in a server `page.tsx` or a `layout.tsx` if needed).
 
@@ -134,7 +155,7 @@ The insurance pages were written before these conventions were applied and **do 
 - `Link`, `useRouter`, `usePathname`, `redirect` come from `@/i18n/navigation`, never `next/link` / `next/navigation`. (`notFound` and `useParams` from `next/navigation` are fine.)
 - **Only `en` is enabled** (`src/i18n/routing.ts`, `localePrefix: "never"`, so URLs carry no locale), and `src/messages/en.json` is the only message file. `languages.ts` keeps commented-out `ar` / `es` / `de` entries. Enabling a locale means adding it to `routing.ts`, uncommenting it in `languages.ts`, and creating its `messages/<locale>.json` with every key.
 - Client: `useTranslations("ns")`. Server: `getTranslations("ns")` from `next-intl/server`. Nest keys by feature.
-- PolicyFlow text lives under **`policyFlow.*`**, one sub-namespace per step: `insuranceProducts`, `vehicleInsurance`, `customerInformation`, `vehicleInformation`, `offers`, `payment`, `threeDSecure`, `paymentReturn`, `paymentThankYou`, `paymentError`. Other namespaces: `common`, `sidebar`, `header`, `userDropdown`, `notFound`, plus template dashboards (`ecommerce`, `analytics`, `crm`…). Many template demo pages are still hardcoded English.
+- PolicyFlow text lives under **`policyFlow.*`**, one sub-namespace per step or page: `insuranceProducts`, `vehicleInsurance`, `customerInformation`, `vehicleInformation`, `offers`, `payment`, `threeDSecure`, `paymentReturn`, `paymentThankYou`, `paymentError`, `issueAnalytics`. Other namespaces: `common`, `sidebar`, `header`, `userDropdown`, `notFound`, plus template dashboards (`ecommerce`, `analytics`, `crm`…). Many template demo pages are still hardcoded English.
 - New user-facing text uses translations. Never leave a hardcoded string in an already-translated area (all of `insurance-products/` is translated). Messages coming back from the API (`error.message`) are shown as-is.
 - RTL support is wired (`isRtl(locale)` in `src/i18n/languages.ts`, `dir` on `<html>`, `DirectionProvider`) even though no RTL locale is enabled. Keep following the RTL styling rules below so `ar` can be turned on later.
 
@@ -142,7 +163,7 @@ The insurance pages were written before these conventions were applied and **do 
 
 - The theme lives in `src/app/globals.css` under `@theme`. There is no `tailwind.config`, so don't create one. Plugins: `@tailwindcss/forms`, `tw-animate-css`.
 - Use tokens only, with no hex or pixel values in `className`:
-  - Colors: `brand-50…950` (the only custom palette), `white`, `black` (`#101828`), `current`, `transparent`, plus Tailwind's default palettes (`gray-*`, `red-*`, `green-*`…). There is **no** `error-*` / `success-*` / `warning-*` palette (see the known deviations above).
+  - Colors: `brand-50…950` (the only custom palette), `white`, `black` (`#101828`), `current`, `transparent`, plus Tailwind's default palettes (`gray-*`, `red-*`, `green-*`…). There is **no** `error-*` / `success-*` / `warning-*` palette (see the known deviations above). A few template files (`ui/switch.tsx`, the dropzone, ecommerce `metric-card`) also use these missing classes. That is upstream template code, so leave it alone unless asked.
   - Type: `font-outfit`, `text-heading-one…six`, `text-title-sm` / `text-title-lg`, plus standard sizes.
   - Shadows: `shadow-theme-xs…xl`, `shadow-focus-ring`, `shadow-tooltip`, `shadow-datepicker`, `shadow-slider-navigation`, `drop-shadow-4xl`.
   - Breakpoints: `2xsm` (375), `xsm` (425), `3xl` (2000) plus defaults. Z-index: `z-1`, `z-9`, `z-99` … `z-999999`.
